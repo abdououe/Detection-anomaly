@@ -1,0 +1,416 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{geometry}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{listings}
+\geometry{margin=2cm}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
+\lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single,backgroundcolor=\color{gray!8}}
+
+\title{\textbf{Rapport général détaillé}\\Détection d'anomalies industrielles par apprentissage profond}
+\author{Projet académique}
+\date{Décembre 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+\section*{Avertissement}
+Ce rapport décrit un prototype académique exploratoire. Les données publiques locales ont été utilisées dans plusieurs expériences antérieures. Les résultats ne constituent pas une validation industrielle indépendante. Les seuils dits ``recall optimal'' sont sélectionnés à partir du test public dans des expériences locales et ne doivent pas être présentés comme validés. Rappel 100\% sur un petit échantillon ne garantit pas rappel 100\% sur de nouvelles pièces.
+
+\section{Introduction et contexte}
+Ce projet vise à détecter des anomalies sur des pièces industrielles à partir d'images. Les défauts étudiés peuvent être des rayures, fissures, déformations, taches ou pièces manquantes. Dans un contexte industriel réel, les défauts sont souvent rares, peuvent apparaître sous des formes inconnues et sont difficiles à représenter par une classification supervisée équilibrée.
+
+Une classification supervisée classique demande des exemples suffisants de chaque classe. Si chaque type de défaut n'est pas disponible ou si un nouveau défaut apparaît, le modèle peut échouer. Le projet adopte donc une approche one-class ou one-shot au niveau de la normalité : il apprend surtout les pièces conformes et mesure les écarts d'une nouvelle pièce à cette normale.
+
+Le système compare trois candidats :
+\begin{enumerate}
+\item une baseline classique basée sur des caractéristiques d'image;
+\item un autoencodeur convolutionnel basé sur la reconstruction;
+\item PatchCore basé sur des représentations locales de patches.
+\end{enumerate}
+
+Le résultat attendu comprend une décision saine/anomalie, un score, une carte de chaleur et lorsque possible des boîtes localisées.
+
+\section{Objectifs du projet}
+\subsection{Objectif fonctionnel}
+Construire un prototype prenant une image en entrée et produisant une décision ainsi qu'une explication visuelle locale.
+
+\subsection{Objectif expérimental}
+Comparer plusieurs modèles sur les mêmes données et analyser leurs erreurs.
+
+\subsection{Objectif de compréhension}
+Identifier les limites des approches, notamment le rappel, les fausses alertes, la dépendance au seuil et la robustesse.
+
+\subsection{Objectif logiciel}
+Fournir une API FastAPI, une interface web, des artefacts de modèles, des rapports de résultats et des tests.
+
+\section{Données utilisées}
+\subsection{Organisation générale}
+Chaque catégorie suit une structure proche de :
+\begin{lstlisting}
+data/<categorie>/
+  train/good/
+  validation/good/
+  test_public/good/
+  test_public/bad/
+  test_public/ground_truth/bad/
+\end{lstlisting}
+
+\subsection{train/good}
+Contient les pièces normales utilisées pour apprendre la normale.
+
+\subsection{validation/good}
+Contient les normales utilisées pour calibrer les seuils.
+
+\subsection{test\_public/good}
+Contient les normales utilisées pour mesurer les fausses alertes.
+
+\subsection{test\_public/bad}
+Contient les anomalies utilisées pour mesurer les défauts détectés.
+
+\subsection{ground\_truth/bad}
+Contient les masques correspondant aux défauts. Ils servent à l'évaluation pixel.
+
+\subsection{Comptages locaux}
+\begin{tabular}{lrrrr}
+\hline
+Catégorie & train/good & validation/good & test good & test bad\\
+\hline
+can & 412 & 46 & 72 & 90\\
+fabric & 387 & 43 & 66 & 90\\
+sheet\_metal & 137 & 19 & 24 & 90\\
+\hline
+\end{tabular}
+
+\subsection{Importance du test public}
+Le test public a été consulté dans plusieurs expériences antérieures. Il ne peut donc pas être présenté comme un test indépendant intact.
+
+\subsection{Autres jeux présents}
+Des dossiers test private/private mixed existent pour certaines catégories. Leur nature exacte et leur étiquetage doivent être vérifiés avant toute conclusion indépendante. Ils n'ont pas été inclus automatiquement dans les rapports principaux sans protocole vérifié.
+
+\section{Prétraitement commun}
+\subsection{Chargement RGB}
+Pillow ouvre l'image. L'orientation EXIF est corrigée avec \texttt{ImageOps.exif\_transpose}, puis l'image est convertie en RGB.
+
+L'orientation EXIF est une métadonnée indiquant comment afficher certaines photos prises avec un appareil.
+
+\subsection{Redimensionnement}
+Les images sont mises à 512×240. Cette taille fixe facilite les entrées et sorties des modèles.
+
+Le redimensionnement peut lisser des défauts très petits ou modifier leur échelle. Ce compromis est acceptable pour un prototype mais doit être étudié pour une application industrielle.
+
+\subsection{Interpolation Lanczos}
+Pillow utilise Lanczos pour conserver davantage de détails lors du redimensionnement.
+
+\subsection{Tensor}
+Une image RGB devient un tableau 240×512×3, puis PyTorch reçoit 3×240×512. Les pixels sont divisés par 255 pour passer approximativement entre 0 et 1.
+
+\subsection{Préchargement}
+Pour les entraînements répétés, les images peuvent être préchargées en mémoire pour éviter de rouvrir les fichiers à chaque époque ou batch.
+
+\section{Prétraitement spécifique de la baseline classique}
+\subsection{Niveaux de gris}
+L'image RGB est convertie en gris. Une image couleur contient trois canaux, tandis qu'une image en niveaux de gris contient une intensité par pixel.
+
+\subsection{CLAHE}
+CLAHE signifie Contrast Limited Adaptive Histogram Equalization. L'image est divisée en zones locales et le contraste est égalisé, avec une limite pour éviter d'amplifier excessivement le bruit.
+
+Dans le code, le clip est 2.0 et la grille est 8×8.
+
+\subsection{Gaussian blur}
+Gaussian blur réduit une partie du bruit doux.
+
+Il peut aussi lisser une petite rayure. Il doit donc être utilisé sans suppression excessive des détails.
+
+\subsection{Median blur}
+Median blur remplace un pixel par la médiane de ses voisins.
+
+Exemple simplifié : une valeur isolée très différente peut être remplacée. Cela est utile contre les impulsions isolées.
+
+Il peut aussi effacer une petite anomalie qui ressemble à une impulsion.
+
+\subsection{Sobel}
+Sobel calcule des dérivées locales suivant les directions horizontale et verticale.
+
+Une transition claire/foncée produit une forte réponse. Une zone uniforme produit une faible réponse.
+
+Le code calcule les gradients x et y puis leur magnitude :
+\[
+G=\sqrt{G_x^2+G_y^2}.
+\]
+
+\subsection{Laplacien}
+Le Laplacien met en évidence des changements rapides autour d'un pixel.
+
+Il peut répondre fortement aux contours ou textures, même normales. La méthode prend la valeur absolue.
+
+\subsection{Histogramme}
+Les intensités sont regroupées en 64 bins. Cela fournit une distribution globale ou locale pouvant être comparée aux normales.
+
+\subsection{Ordre des filtres}
+\begin{lstlisting}
+niveaux de gris
+-> CLAHE
+-> Gaussian blur
+-> Median blur
+-> Sobel/Laplacien
+-> histogramme
+\end{lstlisting}
+
+Cet ordre améliore certains contrastes mais peut aussi supprimer ou amplifier des détails.
+
+\section{Baseline classique : fonctionnement détaillé}
+\subsection{Caractéristiques empilées}
+Le code construit un tenseur de trois cartes :
+\begin{enumerate}
+\item intensité filtrée;
+\item magnitude du gradient Sobel;
+\item Laplacien absolu.
+\end{enumerate}
+
+\subsection{Référence normale}
+Pour chaque caractéristique, le code accumule une moyenne et une variance sur les images normales.
+
+Il utilise une mise à jour en ligne proche de Welford. Cette méthode permet de mettre à jour moyenne et variance sans conserver toutes les valeurs intermédiaires.
+
+\subsection{Écart normalisé}
+Pour une nouvelle valeur $f$, une moyenne normale $\mu$ et un écart-type $\sigma$, le code calcule conceptuellement :
+\[
+d=\frac{|f-\mu|}{\sigma+\text{floor}}.
+\]
+
+Le plancher évite qu'une variance très faible produise une division trop grande.
+
+\subsection{Combinaison des cartes}
+Les écarts d'intensité, gradient et Laplacien sont combinés avec les poids :
+\[
+0.35\,d_{\text{intensité}}+
+0.40\,d_{\text{gradient}}+
+0.25\,d_{\text{laplacien}}.
+\]
+
+Un terme d'histogramme faible est ajouté.
+
+\subsection{Lissage}
+La carte finale est lissée avec GaussianBlur 3×3.
+
+\subsection{Masque classique}
+La carte est normalisée sur 0--255, puis seuillée avec Otsu.
+
+Opening retire les petits objets isolés. Closing ferme les petits trous.
+
+\subsection{Avantages}
+\begin{itemize}
+\item rapide;
+\item interprétable;
+\item peu de calcul profond;
+\item facile à expliquer;
+\item utile comme baseline.
+\end{itemize}
+
+\subsection{Limites}
+\begin{itemize}
+\item sensible à l'éclairage;
+\item sensible à l'alignement;
+\item texture normale complexe;
+\item petit défaut peut être lissé;
+\item caractéristiques construites à la main;
+\item relations complexes entre caractéristiques limitées.
+\end{itemize}
+
+\section{Autoencodeur convolutionnel}
+\subsection{Principe}
+Un autoencodeur apprend à encoder une image normale puis à la reconstruire.
+
+\subsection{Encodeur/décodeur}
+Le projet utilise :
+\begin{itemize}
+\item encodeur : 3 $\rightarrow$ 32 $\rightarrow$ 64 $\rightarrow$ 128 $\rightarrow$ 256 canaux;
+\item décodeur : 256 $\rightarrow$ 128 $\rightarrow$ 64 $\rightarrow$ 32 $\rightarrow$ 3 canaux;
+\item convolutions stride 2;
+\item ReLU dans les couches internes;
+\item Sigmoid en sortie.
+\end{itemize}
+
+\subsection{ReLU}
+ReLU transforme une valeur négative en zéro et conserve une valeur positive.
+
+\subsection{Sigmoid}
+Sigmoid ramène les sorties approximativement entre 0 et 1, compatible avec les pixels normalisés.
+
+\subsection{Perte L1}
+La perte mesure l'écart absolu moyen entre image d'entrée et reconstruction.
+
+\subsection{Entraînement}
+Adam, learning rate $10^{-3}$, batch size 4. Plusieurs expériences utilisent 20 époques.
+
+\subsection{Carte d'erreur}
+On calcule l'écart entre l'entrée et la reconstruction, on moyenne les canaux, puis on applique un pool moyen 5×5.
+
+\subsection{Limites}
+La reconstruction peut être floue ou ignorer certains détails. Un défaut peut être reconstruit comme normal. L'éclairage global peut créer des erreurs.
+
+\section{PatchCore}
+\subsection{Principe}
+PatchCore extrait des représentations locales avec ResNet-50, construit une mémoire de patches normaux et compare les nouveaux patches.
+
+\subsection{ResNet-50}
+ResNet-50 est un réseau convolutif pré-entraîné sur ImageNet. Les poids sont gelés dans le projet.
+
+« Gelé » signifie qu'ils ne sont pas entraînés sur les données locales.
+
+\subsection{Features}
+Les sorties intermédiaires sont utilisées jusqu'à layer2, puis ramenées sur une grille 15×32.
+
+Chaque position correspond à un vecteur de 128 dimensions.
+
+\subsection{Memory bank}
+Les vecteurs normaux sont regroupés dans une mémoire. Au plus 2048 vecteurs sont sélectionnés aléatoirement.
+
+\subsection{Distance}
+Pour un patch test, le score est la distance minimale aux vecteurs normaux.
+
+Plus le patch est loin de tous les patches normaux, plus il est suspect.
+
+\subsection{Carte}
+Les distances sont regroupées sur une grille et interpolées jusqu'à 240×512.
+
+\subsection{Avantages}
+Pas d'étiquettes de défaut nécessaires, analyse locale, cartes naturelles.
+
+\subsection{Limites}
+Mémoire coûteuse, dépendance aux features pré-entraînées, mémoire simplifiée.
+
+\section{Score image}
+\subsection{Top 0,1\%}
+Le score image est la moyenne des 0,1\% de pixels ayant les valeurs les plus élevées.
+
+\subsection{Pourquoi pas le maximum}
+Un pixel isolé bruité ne doit pas décider toute l'image.
+
+\section{Seuil}
+\subsection{Seuil standard}
+Dans la comparaison standard, le seuil est recalibré au 95e percentile des scores des normales de validation.
+
+\subsection{Seuil recall optimal}
+Dans certaines expériences locales, des seuils sont recherchés pour obtenir rappel test 100\%. Ils utilisent le test pour sélectionner le seuil et ne sont pas indépendants.
+
+\subsection{Consequences}
+Un seuil bas augmente le rappel mais peut augmenter les fausses alertes. Un seuil haut peut augmenter la précision mais manquer des anomalies.
+
+\section{Métriques}
+\subsection{Matrice de confusion}
+TP, FN, FP, TN.
+
+\subsection{Précision}
+TP/(TP+FP). Parmi les alertes, quelle proportion est correcte.
+
+\subsection{Rappel}
+TP/(TP+FN). Parmi les vraies anomalies, quelle proportion est détectée.
+
+\subsection{F1}
+Équilibre précision/rappel.
+
+\subsection{AUROC}
+Mesure la capacité de classement indépendamment d'un seuil unique.
+
+Une AUROC bonne peut coexister avec un rappel faible à un seuil donné.
+
+\subsection{Spécificité}
+TN/(TN+FP).
+
+\subsection{Pixel AUROC}
+Évalue les scores pixel contre les masques; le projet utilise un échantillonnage.
+
+\section{Résultats locaux standard}
+\begin{tabular}{llrrrr}
+\hline
+Catégorie & Modèle & AUROC & Précision & Rappel & F1\\
+\hline
+can & classique & 0.5577 & 0.5455 & 0.4000 & 0.4615\\
+can & autoencodeur & 0.5616 & 0.6667 & 0.1111 & 0.1905\\
+can & PatchCore & 0.5801 & 0.6792 & 0.4000 & 0.5035\\
+fabric & classique & 0.7768 & 0.8929 & 0.2778 & 0.4237\\
+fabric & autoencodeur & 0.5160 & 0.6250 & 0.1667 & 0.2632\\
+fabric & PatchCore & 0.7380 & 0.7778 & 0.2333 & 0.3590\\
+sheet\_metal & classique & 0.7875 & 1.0000 & 0.4778 & 0.6466\\
+sheet\_metal & autoencodeur & 0.5264 & 0 & 0 & 0\\
+sheet\_metal & PatchCore & 0.7079 & 0.8315 & 0.8222 & 0.8268\\
+\hline
+\end{tabular}
+
+\subsection{Lecture}
+\begin{itemize}
+\item can : PatchCore meilleur AUROC/F1 dans cette comparaison;
+\item fabric : classique meilleure AUROC;
+\item sheet\_metal : PatchCore meilleur rappel/F1.
+\end{itemize}
+
+\section{Expériences recall optimal locales}
+Dans certaines expériences, des seuils ont obtenu rappel test 100\% sur des échantillons locaux. Cela peut produire beaucoup de fausses alertes. Les seuils ont été choisis avec des anomalies du test public et ne sont pas indépendants.
+
+Rappel 100\% sur un petit test ne garantit pas rappel 100\% sur de nouvelles pièces.
+
+\section{API FastAPI}
+\subsection{Routes}
+\begin{itemize}
+\item GET / : redirection vers /ui;
+\item GET /ui : interface;
+\item GET /health : état;
+\item GET /models : modèles;
+\item POST /train : entraînement différé;
+\item GET /jobs/{job\_id} : suivi;
+\item POST /evaluate : comparaison;
+\item POST /predict/{model\_name} : prédiction;
+\item POST /ui/predict : prédiction pour l'interface trois modèles.
+\end{itemize}
+
+\subsection{Multipart/form-data}
+L'image est envoyée dans un champ fichier HTTP.
+
+\subsection{Base64}
+La heatmap est encodée en texte base64 pour être incluse dans JSON.
+
+\subsection{Interface}
+Une image est envoyée une fois. JavaScript appelle les trois modèles et affiche trois cartes.
+
+\section{Limites générales}
+\begin{itemize}
+\item test public réutilisé;
+\item petits jeux de validation;
+\item seuil recall optimal choisi sur test;
+\item forte variation selon seeds;
+\item pas de validation externe;
+\item pas de borne statistique suffisante;
+\item pas de couverture complète des défauts;
+\item pas de revue qualité/sécurité complète;
+\item API destinée au prototype.
+\end{itemize}
+
+\section{Travaux faisables sans nouvelles données}
+\begin{itemize}
+\item plusieurs seeds;
+\item plusieurs splits;
+\item courbes ROC/PR;
+\item analyse FP/FN;
+\item alignement/preprocessing;
+\item augmentation réaliste;
+\item défauts synthétiques uniquement pour calibration;
+\item ensembles de modèles;
+\item configurations PatchCore supplémentaires.
+\end{itemize}
+
+\section{Conclusion}
+Le projet est un prototype académique permettant de comparer une baseline classique, un autoencodeur et PatchCore. Il produit une décision, un score, une heatmap et des boîtes via une API. Les résultats sont exploratoires et ne constituent pas une validation industrielle. Une mise en production nécessiterait des données indépendantes, une validation par catégorie/type de défaut, une borne statistique et une revue sécurité.
+
+\end{document}
