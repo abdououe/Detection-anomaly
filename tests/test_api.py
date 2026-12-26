@@ -78,6 +78,32 @@ class PredictionApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_baseline_steps_show_preprocessing_without_a_trained_model(self) -> None:
+        with patch("api.ARTIFACT_DIR", Path(self.temporary_directory.name)):
+            response = self.client.post(
+                "/ui/baseline_steps?category=can",
+                files={"file": ("sample.png", self.image_upload(), "image/png")},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        steps = response.json()["steps"]
+        self.assertEqual(len(steps), 11)
+        self.assertEqual(steps[-1]["title"], "11. Prétraitement (modèle non entraîné)")
+        self.assertIn("Aucun modèle classique entraîné", steps[-1]["description"])
+
+    def test_baseline_steps_do_not_hide_model_loading_errors(self) -> None:
+        artifact = Path(self.temporary_directory.name) / "categories" / "can" / "classical.pt"
+        artifact.parent.mkdir(parents=True)
+        artifact.touch()
+        with patch("api.ARTIFACT_DIR", Path(self.temporary_directory.name)), patch(
+            "api.load_scorer", side_effect=RuntimeError("modèle invalide")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "modèle invalide"):
+                self.client.post(
+                    "/ui/baseline_steps?category=can",
+                    files={"file": ("sample.png", self.image_upload(), "image/png")},
+                )
+
     def test_shared_model_prediction_requires_a_category(self) -> None:
         api.loaded_models[("shared_patchcore", 0)] = api.LoadedModel(
             scorer=FixtureScorer(),

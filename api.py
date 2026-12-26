@@ -30,6 +30,7 @@ from anomaly_models import (
     image_score,
     load_scorer,
     normal_image_paths,
+    resize_rgb,
     train_scorer,
 )
 
@@ -120,6 +121,9 @@ def comparison_ui() -> HTMLResponse:
     #results{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
     .model-card{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;min-width:0}
     .model-card img{width:100%;border-radius:8px}
+    #baseline-steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:14px}
+    .step-card{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px}
+    .step-card img{width:100%;border-radius:8px}
     @media(max-width:900px){#results{grid-template-columns:1fr}}
   </style>
 </head>
@@ -135,6 +139,7 @@ def comparison_ui() -> HTMLResponse:
       <div><label for="category">Catégorie</label><select id="category" name="category"><option>can</option><option>fabric</option><option>sheet_metal</option></select></div>
       <div><label for="version">Version de seuil</label><select id="version" name="version"><option value="standard">Standard - validation/good 95%</option><option value="recall_optimal">Rappel optimal - seuil test exploratoire</option></select></div>
       <div><label for="file">Image</label><input id="file" name="file" type="file" accept="image/*" required></div>
+      <div><label for="steps">Pédagogie baseline</label><input id="steps" name="steps" type="checkbox" checked> Afficher les étapes classiques</div>
     </div>
     <br><button id="submit" type="submit">Analyser</button>
   </form>
@@ -146,6 +151,10 @@ def comparison_ui() -> HTMLResponse:
       <div class="model-card" id="autoencoder-card"><h2>Autoencodeur</h2><p class="output"></p><img alt="Carte autoencodeur"></div>
       <div class="model-card" id="patchcore-card"><h2>PatchCore</h2><p class="output"></p><img alt="Carte PatchCore"></div>
     </div>
+  </div>
+  <div id="steps-card" class="card" style="display:none">
+    <h2>Étapes de la baseline classique</h2>
+    <div id="baseline-steps"></div>
   </div>
 </main>
 <script>
@@ -159,6 +168,7 @@ form.addEventListener('submit',async event=>{
  const file=data.get('file');
  const category=data.get('category');
  const version=data.get('version');
+ const showSteps=document.getElementById('steps').checked;
  try{
   const outputs=[];
   for(const model of ['classical','autoencoder','patchcore']){
@@ -180,6 +190,25 @@ form.addEventListener('submit',async event=>{
    ? 'Attention: seuil sélectionné sur le test public dans les expériences locales.'
    : 'Seuil standard recalibré sur validation/good.';
   document.getElementById('message').textContent='';
+  if(showSteps){
+  const stepData=new FormData();
+  stepData.append('file',file,file.name);
+  const stepParams=new URLSearchParams({category});
+  const stepResponse=await fetch('/ui/baseline_steps?'+stepParams,{method:'POST',body:stepData});
+  const stepPayload=await stepResponse.json();
+  if(!stepResponse.ok) throw new Error(stepPayload.detail||'Erreur étapes baseline');
+  const container=document.getElementById('baseline-steps');
+  container.innerHTML='';
+  for(const step of stepPayload.steps){
+   const card=document.createElement('div');
+   card.className='step-card';
+   card.innerHTML=`<h3>${step.title}</h3><p>${step.description}</p><img alt="${step.title}" src="data:image/png;base64,${step.image_png_base64}">`;
+   container.appendChild(card);
+  }
+  document.getElementById('steps-card').style.display='block';
+  }else{
+  document.getElementById('steps-card').style.display='none';
+  }
  }catch(error){document.getElementById('message').textContent=error.message}
  submit.disabled=false;
 });
@@ -898,6 +927,94 @@ def predict(
         raise HTTPException(status_code=400, detail="Fichier image vide.")
     image, _ = _decode_upload(content)
     return _predict(model_name, epochs, image, category)
+
+
+@app.post("/ui/baseline_steps")
+def ui_baseline_steps(
+    category: str = Query(...),
+    file: UploadFile = File(...),
+) -> dict[str, object]:
+    if category not in SUPPORTED_CATEGORIES:
+        raise HTTPException(status_code=422, detail="Catégorie inconnue.")
+    content = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Fichier trop volumineux; limite : 10 Mo.")
+    if not content:
+        raise HTTPException(status_code=400, detail="Fichier image vide.")
+    image, _ = _decode_upload(content)
+    rgb = resize_rgb(image)
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+    gaussian = cv2.GaussianBlur(clahe, (5, 5), 0)
+    median = cv2.medianBlur(gaussian, 3)
+    x_gradient = cv2.Sobel(median, cv2.CV_32F, 1, 0, ksize=3)
+    y_gradient = cv2.Sobel(median, cv2.CV_32F, 0, 1, ksize=3)
+    gradient = cv2.magnitude(x_gradient, y_gradient)
+    laplacian = np.abs(cv2.Laplacian(median, cv2.CV_32F, ksize=3))
+    gradient_normalized = cv2.normalize(gradient, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    laplacian_normalized = cv2.normalize(laplacian, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    _, otsu_mask = cv2.threshold(
+        cv2.normalize(median, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8),
+        0,
+        255,
+        cv2.THRESH_BINARY + cv2.THRESH_OTSU,
+    )
+
+    def encode_rgb(array: np.ndarray) -> str:
+        encoded, buffer = cv2.imencode(".png", cv2.cvtColor(array, cv2.COLOR_RGB2BGR))
+        if not encoded:
+            raise RuntimeError("Impossible d'encoder une étape RGB.")
+        return base64.b64encode(buffer.tobytes()).decode("ascii")
+
+    def encode_gray(array: np.ndarray) -> str:
+        encoded, buffer = cv2.imencode(".png", array)
+        if not encoded:
+            raise RuntimeError("Impossible d'encoder une étape niveaux de gris.")
+        return base64.b64encode(buffer.tobytes()).decode("ascii")
+
+    classical_final: np.ndarray | None = None
+    category_artifacts = ARTIFACT_DIR / "categories" / category
+    artifacts = (
+        category_artifacts / "classical_pipeline_v2.pt",
+        category_artifacts / "classical.pt",
+    )
+    artifact = next((path for path in artifacts if path.is_file()), None)
+    if artifact is not None:
+        classical_scorer = load_scorer("classical", artifact)
+        classical_final = classical_scorer.predict_map(rgb)
+    if classical_final is not None:
+        heat = cv2.normalize(classical_final.astype(np.float32), None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+        final_visual = cv2.applyColorMap(heat, cv2.COLORMAP_JET)
+        encoded, buffer = cv2.imencode(".png", final_visual)
+        if not encoded:
+            raise RuntimeError("Impossible d'encoder la carte classique.")
+        final_b64 = base64.b64encode(buffer.tobytes()).decode("ascii")
+        final_title = "11. Carte finale classique"
+        final_description = "Carte d'écart normalisée à la référence classique."
+    else:
+        final_b64 = encode_gray(cv2.normalize(median, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8))
+        final_title = "11. Prétraitement (modèle non entraîné)"
+        final_description = "Aucun modèle classique entraîné pour cette catégorie; image après prétraitement."
+
+    kernel = np.ones((3, 3), dtype=np.uint8)
+    opening = cv2.morphologyEx(otsu_mask, cv2.MORPH_OPEN, kernel)
+    closing = cv2.morphologyEx(opening, cv2.MORPH_CLOSE, kernel)
+    return {
+        "category": category,
+        "steps": [
+            {"title": "1. Image RGB", "description": "Image redimensionnée à 512 × 240, trois canaux rouge/vert/bleu.", "image_png_base64": encode_rgb(rgb)},
+            {"title": "2. Niveaux de gris", "description": "Fusion de RGB en une intensité par pixel.", "image_png_base64": encode_gray(gray)},
+            {"title": "3. CLAHE", "description": "Égalisation locale du contraste sans amplification excessive.", "image_png_base64": encode_gray(clahe)},
+            {"title": "4. Gaussian blur", "description": "Lissage pour réduire une partie du bruit doux.", "image_png_base64": encode_gray(gaussian)},
+            {"title": "5. Median blur", "description": "Suppression des pixels isolés tout en préservant davantage les contours.", "image_png_base64": encode_gray(median)},
+            {"title": "6. Sobel", "description": "Magnitude des transitions horizontales et verticales.", "image_png_base64": encode_gray(gradient_normalized)},
+            {"title": "7. Laplacien", "description": "Réponses aux changements rapides autour des pixels.", "image_png_base64": encode_gray(laplacian_normalized)},
+            {"title": "8. Otsu", "description": "Seuil automatique séparant deux groupes de niveaux.", "image_png_base64": encode_gray(otsu_mask)},
+            {"title": "9. Opening", "description": "Érosion puis dilatation pour supprimer les petits objets isolés.", "image_png_base64": encode_gray(opening)},
+            {"title": "10. Closing", "description": "Dilatation puis érosion pour fermer les petits trous.", "image_png_base64": encode_gray(closing)},
+            {"title": final_title, "description": final_description, "image_png_base64": final_b64},
+        ],
+    }
 
 
 @app.post("/ui/predict")

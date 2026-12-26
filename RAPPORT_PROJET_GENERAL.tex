@@ -15,12 +15,38 @@
 \hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
 \lstset{basicstyle=\ttfamily\small,breaklines=true,frame=single,backgroundcolor=\color{gray!8}}
 
-\title{\textbf{Rapport général détaillé}\\Détection d'anomalies industrielles par apprentissage profond}
-\author{Projet académique}
-\date{Décembre 2026}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usepackage{eso-pic}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\newcommand{\coverlogo}{}
+\newcommand{\coverauthorline}{}
 
 \begin{document}
-\maketitle
+\begin{titlepage}
+\centering
+\vspace*{0.5cm}
+\textbf{Projet académique}\\[1.2cm]
+
+\rule{\textwidth}{0.8pt}\\[0.8cm]
+{\Huge\bfseries Rapport de projet}\\[0.35cm]
+{\LARGE Détection d'anomalies industrielles}\\[0.25cm]
+{\Large par apprentissage profond}\\[0.8cm]
+\rule{\textwidth}{0.8pt}
+
+\vfill
+\begin{tabular}{ll}
+\textbf{Réalisé par :} & ABDOU OUE \\
+ & ELATTAR ABDEREHMANE \\
+\textbf{Année universitaire :} & 2025--2026 \\
+\end{tabular}
+\vfill
+\end{titlepage}
+\pagenumbering{arabic}
+\setcounter{page}{1}
 \tableofcontents
 \newpage
 
@@ -55,7 +81,7 @@ Identifier les limites des approches, notamment le rappel, les fausses alertes, 
 Fournir une API FastAPI, une interface web, des artefacts de modèles, des rapports de résultats et des tests.
 
 \section{Données utilisées}
-\subsection{Organisation générale}
+\subsection{Organisation des dossiers et rôle des images}
 Chaque catégorie suit une structure proche de :
 \begin{lstlisting}
 data/<categorie>/
@@ -65,38 +91,26 @@ data/<categorie>/
   test_public/bad/
   test_public/ground_truth/bad/
 \end{lstlisting}
+Les dossiers n'ont pas tous le même rôle. \path{train/good} contient les pièces conformes utilisées pour apprendre la référence de normalité : les statistiques de la baseline, les poids de l'autoencodeur ou la mémoire de PatchCore. \path{validation/good} contient des pièces conformes distinctes de l'entraînement; elles servent à calibrer les seuils sans utiliser les anomalies du test.
 
-\subsection{train/good}
-Contient les pièces normales utilisées pour apprendre la normale.
+\path{test_public/good} contient des pièces saines et \path{test_public/bad} des pièces anormales. Leur comparaison sert à mesurer les fausses alertes et les défauts détectés. Pour chaque anomalie, \path{test_public/ground_truth/bad} fournit un masque de référence indiquant les pixels du défaut; il permet d'évaluer la localisation au niveau pixel. En termes simples, le masque joue le rôle de réponse attendue pour vérifier si la carte de chaleur recouvre effectivement le défaut.
 
-\subsection{validation/good}
-Contient les normales utilisées pour calibrer les seuils.
-
-\subsection{test\_public/good}
-Contient les normales utilisées pour mesurer les fausses alertes.
-
-\subsection{test\_public/bad}
-Contient les anomalies utilisées pour mesurer les défauts détectés.
-
-\subsection{ground\_truth/bad}
-Contient les masques correspondant aux défauts. Ils servent à l'évaluation pixel.
-
-\subsection{Comptages locaux}
-\begin{tabular}{lrrrr}
-\hline
-Catégorie & train/good & validation/good & test good & test bad\\
-\hline
+\subsection{Effectifs et précautions sur les données}
+Les effectifs locaux utilisés dans les expériences rapportées sont :
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{lXXXX}
+\toprule
+Catégorie & \shortstack{train/\\good} & \shortstack{validation/\\good} & \shortstack{test\\good} & \shortstack{test\\bad}\\
+\midrule
 can & 412 & 46 & 72 & 90\\
 fabric & 387 & 43 & 66 & 90\\
 sheet\_metal & 137 & 19 & 24 & 90\\
-\hline
-\end{tabular}
+\bottomrule
+\end{tabularx}
+\end{center}
 
-\subsection{Importance du test public}
-Le test public a été consulté dans plusieurs expériences antérieures. Il ne peut donc pas être présenté comme un test indépendant intact.
-
-\subsection{Autres jeux présents}
-Des dossiers test private/private mixed existent pour certaines catégories. Leur nature exacte et leur étiquetage doivent être vérifiés avant toute conclusion indépendante. Ils n'ont pas été inclus automatiquement dans les rapports principaux sans protocole vérifié.
+Ces nombres décrivent le contenu local, et non une garantie que toutes les catégories de défauts sont représentées ou que les échantillons couvrent toute la production possible. Le test public a été consulté dans plusieurs expériences antérieures; il ne peut donc pas être présenté comme un test indépendant intact. Des dossiers \texttt{test\_private} ou \texttt{private\_mixed} existent pour certaines catégories, mais leur provenance et leur étiquetage doivent être confirmés avant de les utiliser comme preuve d'évaluation indépendante. Ils ne sont pas inclus automatiquement dans les résultats présentés ici.
 
 \section{Prétraitement commun}
 \subsection{Chargement RGB}
@@ -169,134 +183,87 @@ niveaux de gris
 
 Cet ordre améliore certains contrastes mais peut aussi supprimer ou amplifier des détails.
 
-\section{Baseline classique : fonctionnement détaillé}
-\subsection{Caractéristiques empilées}
-Le code construit un tenseur de trois cartes :
-\begin{enumerate}
-\item intensité filtrée;
-\item magnitude du gradient Sobel;
-\item Laplacien absolu.
+\section{Méthodes de détection}
+\subsection{Vue d'ensemble comparative}
+\label{sec:methodes}
+Les trois détecteurs répondent à la même question pratique : « cette image ressemble-t-elle aux pièces saines apprises ? » Ils ne connaissent pas à l'avance toutes les classes de défaut. Au lieu de choisir une classe parmi « rayure », « fissure » ou « tache », chacun produit d'abord une carte de scores : chaque pixel reçoit une valeur indiquant son degré d'écart à la normalité. Le système résume ensuite les pixels les plus suspects en un score d'image, le compare à un seuil et peut afficher les régions candidates.
+
+La comparaison porte sur trois façons différentes de représenter la normalité. La baseline calcule des caractéristiques visuelles explicitement choisies; l'autoencodeur apprend à reproduire les images saines; PatchCore compare des descripteurs locaux à une mémoire de descripteurs sains. Les deux approches apprises sont entraînées avec les images normales de \texttt{train/good}. Les images défectueuses sont réservées à l'évaluation exploratoire, et non à l'apprentissage de ces représentations.
+
+\subsection{Baseline classique : transformer les détails visuels en écart}
+\subsubsection{Ce que la baseline apprend}
+La baseline est un point de comparaison volontairement simple. Pour chaque position de l'image redimensionnée, elle apprend sur les images normales la moyenne et la dispersion de trois caractéristiques : l'intensité filtrée, la force des contours mesurée par Sobel et la réponse aux changements rapides mesurée par le Laplacien. Elle construit aussi un histogramme de 64 niveaux d'intensité. Cet histogramme décrit la fréquence des intensités observées dans les pièces saines; une intensité rare dans cette référence contribue donc à rendre un pixel suspect.
+
+La moyenne indique la valeur habituelle d'une caractéristique à une position donnée. La dispersion indique si cette valeur varie beaucoup d'une image saine à l'autre. À l'inférence, le programme compare chaque caractéristique de la nouvelle image à ces références. Un écart est moins inquiétant lorsque cette position varie naturellement beaucoup; un plancher numérique évite toutefois de diviser par une dispersion presque nulle. Les trois cartes d'écart sont combinées avec des poids fixes : 0,35 pour l'intensité, 0,40 pour Sobel et 0,25 pour le Laplacien. Un terme lié à l'histogramme est ensuite ajouté avec un poids plus faible, puis la carte est légèrement lissée.
+
+\subsubsection{Parcours de l'image et rôle de chaque opération}
+L'interface permet de visualiser le parcours pédagogique sur l'image envoyée. La figure~\ref{fig:baseline-steps} montre les étapes dans l'ordre; il faut distinguer ces images explicatives du calcul complet du score, qui compare aussi les caractéristiques à la référence statistique apprise.
+\begin{enumerate}[label=\textbf{\arabic*.},leftmargin=*]
+\item \textbf{Image RGB.} L'image est orientée selon ses métadonnées, convertie en rouge-vert-bleu puis redimensionnée à 512 par 240 pixels. Une taille fixe rend les comparaisons et les cartes de sortie compatibles, mais peut réduire ou déformer un détail très fin.
+\item \textbf{Niveaux de gris.} Les trois composantes couleur sont ramenées à une intensité par pixel. Cette décision simplifie les traitements de contours et réduit la sensibilité aux variations de teinte, mais une anomalie visible uniquement par sa couleur peut devenir moins évidente.
+\item \textbf{CLAHE.} L'égalisation adaptative du contraste est appliquée par petites zones. Elle peut faire ressortir une rayure peu contrastée même si l'éclairage varie sur l'objet. La limite de contraste (clip limit 2,0; grille 8 par 8) réduit le risque d'amplifier excessivement le bruit.
+\item \textbf{Flou gaussien.} Un voisinage est mélangé de façon douce pour atténuer certaines variations fines et le bruit. Le compromis est important : un lissage trop fort pourrait effacer un défaut minuscule.
+\item \textbf{Filtre médian.} Chaque pixel est remplacé par une valeur médiane de son voisinage. Cela élimine bien des points isolés tout en préservant souvent mieux les contours qu'un lissage ordinaire; une très petite anomalie peut néanmoins être supprimée.
+\item \textbf{Sobel.} Le calcul horizontal et vertical mesure les changements d'intensité, puis leur magnitude donne une carte de force des contours. Une rayure peut produire une réponse forte, mais les motifs normaux répétés en produisent aussi.
+\item \textbf{Laplacien.} Cette opération répond aux changements rapides dans plusieurs directions. Elle complète Sobel, tout en étant sensible aux textures et au bruit.
+\item \textbf{Otsu.} Pour l'affichage du masque, une valeur de coupure est choisie automatiquement à partir de la distribution des intensités. Les pixels sont alors répartis en deux groupes. Otsu ne sait pas ce qu'est un défaut : il sépare des niveaux et peut donc isoler de la texture normale.
+\item \textbf{Opening.} Une érosion suivie d'une dilatation retire des petits objets isolés du masque. Elle peut aussi supprimer un vrai défaut si celui-ci est plus petit que le voisinage utilisé.
+\item \textbf{Closing.} Une dilatation suivie d'une érosion comble de petits trous et raccorde certaines régions proches. Elle peut fusionner deux défauts voisins.
+\item \textbf{Carte finale.} Les couleurs représentent le niveau de score calculé par le modèle classique par rapport à sa référence saine; les zones chaudes sont des candidates, pas une preuve de défaut.
 \end{enumerate}
 
-\subsection{Référence normale}
-Pour chaque caractéristique, le code accumule une moyenne et une variance sur les images normales.
+Otsu, opening et closing sont ainsi utiles pour fabriquer ou nettoyer un masque de régions candidates; ils ne remplacent pas le calcul du score normalisé qui constitue la décision de la baseline. Cette distinction permet d'expliquer pourquoi un masque de segmentation et une carte de chaleur ne sont pas la même sortie.
 
-Il utilise une mise à jour en ligne proche de Welford. Cette méthode permet de mettre à jour moyenne et variance sans conserver toutes les valeurs intermédiaires.
+\subsubsection{Atouts, limites et erreurs typiques}
+Cette méthode est rapide, facile à inspecter et permet de relier une réponse à des propriétés visuelles concrètes. Elle constitue donc une baseline interprétable : si elle échoue, on peut chercher si le contraste, le lissage, le gradient ou l'histogramme a causé le problème. En revanche, ses règles sont définies à la main. Une variation d'éclairage, un mauvais alignement, une texture saine inhabituelle ou un défaut très discret peuvent produire des écarts trompeurs. Elle ne modélise pas non plus les relations complexes entre formes et textures comme un réseau profond.
 
-\subsection{Écart normalisé}
-Pour une nouvelle valeur $f$, une moyenne normale $\mu$ et un écart-type $\sigma$, le code calcule conceptuellement :
-\[
-d=\frac{|f-\mu|}{\sigma+\text{floor}}.
-\]
+\subsection{Autoencodeur convolutionnel : apprendre à reconstruire la normalité}
+\subsubsection{Principe et architecture utilisée}
+Un autoencodeur comprend deux parties. L'encodeur réduit progressivement l'image à une représentation plus compacte; le décodeur utilise cette représentation pour reconstruire une image de taille originale. Dans ce projet, l'entrée RGB est successivement transformée en 32, 64, 128 puis 256 cartes internes par des convolutions de pas 2. Le décodeur remonte ensuite à 128, 64, 32 puis 3 canaux. Les convolutions apprennent des motifs locaux, et la réduction de résolution force le réseau à résumer l'image au lieu de simplement recopier chaque pixel.
 
-Le plancher évite qu'une variance très faible produise une division trop grande.
+Les couches ReLU conservent les activations positives et mettent les négatives à zéro, ce qui ajoute une non-linéarité utile à l'apprentissage. La dernière couche Sigmoid limite les valeurs reconstruites entre 0 et 1, comme les pixels d'entrée après normalisation. Le réseau est entraîné sur les pièces saines pour que sa reconstruction soit aussi proche que possible de l'entrée. L'optimiseur Adam ajuste progressivement les filtres à partir de l'erreur absolue moyenne (perte L1); le code utilise des lots de quatre images et un taux d'apprentissage de 0,001. Le nombre d'époques est un paramètre de l'entraînement, et les durées et résultats dépendent du matériel et de la configuration.
 
-\subsection{Combinaison des cartes}
-Les écarts d'intensité, gradient et Laplacien sont combinés avec les poids :
-\[
-0.35\,d_{\text{intensité}}+
-0.40\,d_{\text{gradient}}+
-0.25\,d_{\text{laplacien}}.
-\]
+\subsubsection{De la reconstruction à la décision}
+À l'analyse, le programme soustrait la reconstruction de l'image d'entrée et mesure l'écart absolu moyen entre les canaux pour chaque pixel. Cette carte d'erreur est légèrement lissée par une moyenne locale de 5 par 5 pixels. Si le réseau reconstruit bien les surfaces normales mais mal une anomalie inconnue, celle-ci devrait se distinguer par une erreur élevée. Le score d'image ne retient pas le maximum d'un pixel isolé : il calcule la moyenne des 0,1\,\% de pixels ayant les scores les plus élevés. Cela réduit l'influence d'un unique pixel aberrant, sans garantir à lui seul une meilleure détection.
 
-Un terme d'histogramme faible est ajouté.
+\subsubsection{Pourquoi la méthode peut échouer}
+La reconstruction n'est pas une preuve de normalité. Un réseau assez puissant peut aussi reconstruire certains défauts, ce qui les rend peu visibles dans la carte d'erreur. À l'inverse, une pièce saine dont l'éclairage, la position ou la texture diffère des exemples appris peut être mal reconstruite et déclencher une fausse alerte. Une reconstruction floue rend également les contours sains artificiellement différents de l'entrée. Cette approche est pédagogique et constitue une vraie méthode apprise, mais son résultat dépend fortement des données normales, de l'architecture et du réglage d'entraînement.
 
-\subsection{Lissage}
-La carte finale est lissée avec GaussianBlur 3×3.
+\subsection{PatchCore : comparer les régions à une mémoire de normalité}
+\subsubsection{Descripteurs locaux préentraînés}
+PatchCore utilise ResNet-50, un réseau convolutif préentraîné sur ImageNet. Les poids sont gelés : le projet ne réentraîne pas ce réseau sur les images industrielles. Il exploite ses premières couches et les sorties de \texttt{layer1} et \texttt{layer2}, qui décrivent des structures locales comme des bords, textures et motifs. Les images sont normalisées avec les moyennes et écarts-types ImageNet attendus par le réseau. Les caractéristiques sont ensuite ramenées à une grille de 15 par 32 positions; chaque position est décrite par un vecteur de 128 valeurs.
 
-\subsection{Masque classique}
-La carte est normalisée sur 0--255, puis seuillée avec Otsu.
+Une position de cette grille correspond à une région de l'image plutôt qu'à une classe complète. Cette représentation est pertinente pour la localisation : une partie d'image peut être inhabituelle même si le reste de la pièce est normal.
 
-Opening retire les petits objets isolés. Closing ferme les petits trous.
+\subsubsection{Mémoire et recherche des régions inhabituelles}
+Pendant la construction du modèle, les vecteurs provenant des images saines sont réunis. Au plus 2\,048 vecteurs sont retenus au moyen d'un tirage pseudo-aléatoire reproductible (graine 42); cette collection est la \emph{memory bank}. Pour une image nouvelle, chaque vecteur de sa grille est comparé à ceux de cette mémoire. Le score local est la distance au vecteur sain le plus proche. Une région familière obtient une petite distance; une région éloignée de toutes les références obtient un score plus fort. La grille de scores est agrandie par interpolation jusqu'à la taille de l'image redimensionnée afin de produire une heatmap.
 
-\subsection{Avantages}
-\begin{itemize}
-\item rapide;
-\item interprétable;
-\item peu de calcul profond;
-\item facile à expliquer;
-\item utile comme baseline.
-\end{itemize}
+Contrairement à l'autoencodeur, PatchCore n'essaie pas de reconstruire les pixels. Contrairement à la baseline, ses caractéristiques sont extraites automatiquement par un réseau préentraîné. Il peut ainsi repérer des motifs locaux sans exemples annotés de chaque défaut. Sa mémoire limitée rend l'approche plus légère qu'une conservation de tous les patches, mais elle peut écarter un motif normal rare. La mémoire, le coût des comparaisons, les textures industrielles éloignées d'ImageNet et le redimensionnement de la carte sont des sources de limites.
 
-\subsection{Limites}
-\begin{itemize}
-\item sensible à l'éclairage;
-\item sensible à l'alignement;
-\item texture normale complexe;
-\item petit défaut peut être lissé;
-\item caractéristiques construites à la main;
-\item relations complexes entre caractéristiques limitées.
-\end{itemize}
-
-\section{Autoencodeur convolutionnel}
-\subsection{Principe}
-Un autoencodeur apprend à encoder une image normale puis à la reconstruire.
-
-\subsection{Encodeur/décodeur}
-Le projet utilise :
-\begin{itemize}
-\item encodeur : 3 $\rightarrow$ 32 $\rightarrow$ 64 $\rightarrow$ 128 $\rightarrow$ 256 canaux;
-\item décodeur : 256 $\rightarrow$ 128 $\rightarrow$ 64 $\rightarrow$ 32 $\rightarrow$ 3 canaux;
-\item convolutions stride 2;
-\item ReLU dans les couches internes;
-\item Sigmoid en sortie.
-\end{itemize}
-
-\subsection{ReLU}
-ReLU transforme une valeur négative en zéro et conserve une valeur positive.
-
-\subsection{Sigmoid}
-Sigmoid ramène les sorties approximativement entre 0 et 1, compatible avec les pixels normalisés.
-
-\subsection{Perte L1}
-La perte mesure l'écart absolu moyen entre image d'entrée et reconstruction.
-
-\subsection{Entraînement}
-Adam, learning rate $10^{-3}$, batch size 4. Plusieurs expériences utilisent 20 époques.
-
-\subsection{Carte d'erreur}
-On calcule l'écart entre l'entrée et la reconstruction, on moyenne les canaux, puis on applique un pool moyen 5×5.
-
-\subsection{Limites}
-La reconstruction peut être floue ou ignorer certains détails. Un défaut peut être reconstruit comme normal. L'éclairage global peut créer des erreurs.
-
-\section{PatchCore}
-\subsection{Principe}
-PatchCore extrait des représentations locales avec ResNet-50, construit une mémoire de patches normaux et compare les nouveaux patches.
-
-\subsection{ResNet-50}
-ResNet-50 est un réseau convolutif pré-entraîné sur ImageNet. Les poids sont gelés dans le projet.
-
-« Gelé » signifie qu'ils ne sont pas entraînés sur les données locales.
-
-\subsection{Features}
-Les sorties intermédiaires sont utilisées jusqu'à layer2, puis ramenées sur une grille 15×32.
-
-Chaque position correspond à un vecteur de 128 dimensions.
-
-\subsection{Memory bank}
-Les vecteurs normaux sont regroupés dans une mémoire. Au plus 2048 vecteurs sont sélectionnés aléatoirement.
-
-\subsection{Distance}
-Pour un patch test, le score est la distance minimale aux vecteurs normaux.
-
-Plus le patch est loin de tous les patches normaux, plus il est suspect.
-
-\subsection{Carte}
-Les distances sont regroupées sur une grille et interpolées jusqu'à 240×512.
-
-\subsection{Avantages}
-Pas d'étiquettes de défaut nécessaires, analyse locale, cartes naturelles.
-
-\subsection{Limites}
-Mémoire coûteuse, dépendance aux features pré-entraînées, mémoire simplifiée.
+\subsection{Lecture transversale de la comparaison}
+\begingroup
+\small
+\setlength{\tabcolsep}{3pt}
+\centering
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.3cm}>{\raggedright\arraybackslash}p{4.2cm}>{\raggedright\arraybackslash}p{4.2cm}>{\raggedright\arraybackslash}p{4.2cm}}
+\toprule
+\textbf{Aspect} & \textbf{Baseline} & \textbf{Autoencodeur} & \textbf{PatchCore}\\
+\midrule
+Référence apprise & Statistiques et histogramme & Reconstruction des images saines & Mémoire de patches sains\\
+Signal d'anomalie & Écart des caractéristiques & Erreur de reconstruction & Distance au patch sain proche\\
+Point fort & Facile à interpréter & Apprend sur les images du projet & Compare les détails locaux\\
+Risque typique & Texture ou éclairage trompeur & Défaut reconstruit & Motif sain absent de la mémoire\\
+\bottomrule
+\end{tabular}
+\endgroup
+Les trois sorties restent des scores de similarité aux données saines, et non des probabilités garanties. Il faut donc calibrer un seuil, étudier les faux positifs et faux négatifs, puis valider sur des images indépendantes avant tout usage opérationnel.
 
 \section{Score image}
 \subsection{Top 0,1\%}
-Le score image est la moyenne des 0,1\% de pixels ayant les valeurs les plus élevées.
+Le score image est la moyenne des 0,1\% de pixels ayant les valeurs les plus élevées. Comme les dimensions sont fixes, cette règle retient au moins un pixel; elle vise à résumer les régions les plus suspectes sans laisser un seul maximum décider à lui seul.
 
 \subsection{Pourquoi pas le maximum}
-Un pixel isolé bruité ne doit pas décider toute l'image.
+Un pixel isolé bruité ne doit pas décider toute l'image. Cette stratégie reste sensible à un petit groupe de pixels anormaux et le pourcentage choisi est un compromis propre à l'implémentation, pas une constante universelle.
 
 \section{Seuil}
 \subsection{Seuil standard}
@@ -309,28 +276,17 @@ Dans certaines expériences locales, des seuils sont recherchés pour obtenir ra
 Un seuil bas augmente le rappel mais peut augmenter les fausses alertes. Un seuil haut peut augmenter la précision mais manquer des anomalies.
 
 \section{Métriques}
-\subsection{Matrice de confusion}
-TP, FN, FP, TN.
+\subsection{Évaluation au niveau de l'image}
+La matrice de confusion compte quatre cas : un vrai positif (TP) est une anomalie détectée; un faux négatif (FN) est une anomalie manquée; un faux positif (FP) est une pièce saine signalée à tort; un vrai négatif (TN) est une pièce saine correctement acceptée. Ces nombres rendent visibles les types d'erreurs plutôt que de les cacher derrière une seule note.
 
-\subsection{Précision}
-TP/(TP+FP). Parmi les alertes, quelle proportion est correcte.
+La \textbf{précision} est la part des alertes qui correspond réellement à des anomalies : elle diminue lorsque le système produit beaucoup de fausses alertes. Le \textbf{rappel} est la part des anomalies réellement détectées : il diminue lorsque le système manque des défauts. Le \textbf{F1} résume précision et rappel en pénalisant un déséquilibre entre les deux. La \textbf{spécificité} mesure la part des pièces saines reconnues comme saines. Ces mesures dépendent du seuil choisi et doivent donc être interprétées avec le protocole de calibration.
 
-\subsection{Rappel}
-TP/(TP+FN). Parmi les vraies anomalies, quelle proportion est détectée.
+L'\textbf{AUROC image} mesure dans quelle mesure le score classe les images anormales au-dessus des images saines lorsque l'on fait varier le seuil. Elle résume la capacité de classement, sans fixer un seuil opérationnel unique. Une AUROC convenable peut donc coexister avec un rappel faible au seuil actuellement utilisé; les deux mesures répondent à des questions différentes.
 
-\subsection{F1}
-Équilibre précision/rappel.
+\subsection{Évaluation pixel et localisation}
+Pour vérifier une carte de chaleur, chaque score de pixel est comparé au masque de référence fourni pour l'image anormale. La \textbf{pixel AUROC} mesure si les pixels appartenant au défaut reçoivent généralement des scores plus élevés que les pixels sains. Elle évalue la qualité du classement spatial, tandis que les mesures au niveau de l'image ne disent que si l'image entière a été correctement signalée. Le projet calcule cette métrique à partir d'un échantillonnage de pixels afin de limiter le coût de calcul; elle doit donc être lue comme une estimation.
 
-\subsection{AUROC}
-Mesure la capacité de classement indépendamment d'un seuil unique.
-
-Une AUROC bonne peut coexister avec un rappel faible à un seuil donné.
-
-\subsection{Spécificité}
-TN/(TN+FP).
-
-\subsection{Pixel AUROC}
-Évalue les scores pixel contre les masques; le projet utilise un échantillonnage.
+Une bonne localisation pixel ne garantit pas une bonne décision d'image, et l'inverse est également possible : un modèle peut détecter qu'une image est anormale sans placer précisément la heatmap sur le défaut. Les boîtes candidates sont une autre représentation pratique des régions suspectes, mais elles ne remplacent pas la comparaison de la carte avec le masque annoté.
 
 \section{Résultats locaux standard}
 \begin{tabular}{llrrrr}
@@ -356,33 +312,102 @@ sheet\_metal & PatchCore & 0.7079 & 0.8315 & 0.8222 & 0.8268\\
 \item sheet\_metal : PatchCore meilleur rappel/F1.
 \end{itemize}
 
-\section{Expériences recall optimal locales}
-Dans certaines expériences, des seuils ont obtenu rappel test 100\% sur des échantillons locaux. Cela peut produire beaucoup de fausses alertes. Les seuils ont été choisis avec des anomalies du test public et ne sont pas indépendants.
+\section{Rappel élevé et exigences de sécurité industrielles}
+\subsection{Pourquoi privilégier la détection des anomalies}
+Dans certaines lignes de production, manquer un défaut peut entraîner une panne, un rappel de produits, un risque pour les utilisateurs ou des sanctions contractuelles et réglementaires. Le coût d'un faux négatif -- une anomalie acceptée comme saine -- peut alors être beaucoup plus important que celui d'un faux positif, c'est-à-dire une pièce saine envoyée inutilement en contrôle. Le choix du système ne doit donc pas se limiter à maximiser une moyenne de métriques : il faut d'abord définir le niveau de risque tolérable avec les responsables qualité, sécurité et production.
 
-Rappel 100\% sur un petit test ne garantit pas rappel 100\% sur de nouvelles pièces.
+Lorsque le coût d'un défaut manqué est très élevé, on peut abaisser le seuil d'alerte pour augmenter le rappel. Cela tend à réduire les faux négatifs, mais augmente habituellement les fausses alertes et diminue la spécificité. En pratique, ces alertes supplémentaires impliquent davantage d'inspections manuelles, de mises en attente, de ralentissements ou de rebuts injustifiés. L'objectif réaliste est donc de choisir un seuil qui respecte une exigence de rappel définie tout en gardant un volume de contrôles que l'usine peut traiter. Pour les cas incertains, une décision « à vérifier » avec mise en attente et contrôle humain est plus prudente qu'une acceptation automatique.
+
+\subsection{Ce que signifie -- et ne signifie pas -- un rappel de 100\,\%}
+Dans les essais exploratoires du projet, un balayage a recherché des seuils donnant un rappel de 100\,\% sur le test public; parmi les seuils atteignant ce résultat sur cet échantillon, le rapport de balayage retient celui qui favorise le mieux la spécificité, puis la précision et le F1. Ce résultat correspond à zéro défaut manqué parmi les anomalies de ce test particulier. Il ne correspond pas au seuil standard du tableau précédent et ne constitue pas une garantie pour la production.
+
+La limite méthodologique est importante : le seuil a été choisi en regardant les résultats du test public. Le test a donc servi à la fois à choisir le seuil et à mesurer la performance; cette réutilisation rend la mesure optimiste et non indépendante. Il est correct de présenter cette expérience comme une démonstration du compromis possible -- le rappel peut être poussé vers le haut au prix de nombreuses fausses alertes -- mais pas comme la preuve d'un détecteur industriel sûr. Sur un échantillon de 90 anomalies, par exemple, détecter les 90 donne un rappel observé de 100\,\%; cela ne prouve pas que le détecteur ne manquera jamais une anomalie future. Avec 90 réussites sur 90, même la borne basse de Wilson à 95\,\% est d'environ 95,9\,\%, et non de 100\,\%.
+
+\subsection{Résultats chiffrés du balayage à rappel 100\,\%}
+Le tableau ci-dessous reprend les résultats déjà calculés pour les trois catégories et les trois modèles. Dans chaque ligne, les 90 anomalies du test public ont été détectées (rappel 100\,\%, donc zéro faux négatif). En revanche, la plupart des pièces saines ont également été signalées : par exemple, la baseline et l'autoencodeur sur sheet metal ont chacun produit 24 faux positifs sur 24 pièces saines. La précision et la spécificité permettent de voir ce coût opérationnel, masqué si l'on ne rapporte que le rappel.
+
+\begin{center}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}Xrrrrrrr}
+\toprule
+\multicolumn{9}{c}{\textbf{Résultats au seuil sélectionné pour le rappel observé de 100\,\%}}\\
+\midrule
+\textbf{Catégorie} & \textbf{Modèle} & \textbf{Seuil} & \textbf{Rappel} & \textbf{Précision} & \textbf{Spécif.} & \textbf{F1} & \textbf{FP} & \textbf{FN}\\
+\midrule
+can & Classique & 1.944749 & 1.0000 & 0.5844 & 0.1111 & 0.7377 & 64 & 0\\
+can & \shortstack[l]{Auto-\\encodeur} & 0.133593 & 1.0000 & 0.5882 & 0.1250 & 0.7407 & 63 & 0\\
+can & PatchCore & 0.443094 & 1.0000 & 0.5556 & 0.0000 & 0.7143 & 72 & 0\\
+fabric & Classique & 2.028451 & 1.0000 & 0.5882 & 0.0455 & 0.7407 & 63 & 0\\
+fabric & \shortstack[l]{Auto-\\encodeur} & 0.093885 & 1.0000 & 0.5806 & 0.0152 & 0.7347 & 65 & 0\\
+fabric & PatchCore & 0.388730 & 1.0000 & 0.5769 & 0.0000 & 0.7317 & 66 & 0\\
+sheet metal & Classique & 1.912974 & 1.0000 & 0.7895 & 0.0000 & 0.8824 & 24 & 0\\
+sheet metal & \shortstack[l]{Auto-\\encodeur} & 0.217616 & 1.0000 & 0.7895 & 0.0000 & 0.8824 & 24 & 0\\
+sheet metal & PatchCore & 0.355064 & 1.0000 & 0.8108 & 0.1250 & 0.8955 & 21 & 0\\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Les seuils sont propres à chaque modèle et ne sont donc pas directement comparables entre eux. La précision varie ici d'environ 0,56 à 0,81, tandis que la spécificité ne dépasse pas 0,125 : selon le modèle et la catégorie, 87,5\,\% à 100\,\% des images saines du test sont déclenchées. Dans une usine, une telle configuration pourrait éviter des défauts manqués dans cet échantillon, mais elle imposerait un contrôle ou une mise en attente à une très grande partie des pièces conformes. Le meilleur F1 de ce tableau ne supprime pas le problème : il reste obtenu après sélection du seuil sur le test public.
+
+\subsection{Protocole nécessaire avant tout usage à risque}
+Pour apporter une preuve plus crédible, il faut d'abord fixer un objectif de rappel et le niveau de confiance souhaité selon le risque réel. Le seuil doit être choisi sur un jeu de calibration séparé, représentatif des défauts et des conditions de production; ce jeu peut contenir des exemples étiquetés sains et défectueux uniquement pour la calibration du seuil, sans les utiliser pour entraîner le détecteur one-class. Le modèle et le seuil doivent ensuite être évalués une seule fois sur un jeu indépendant, jamais consulté pendant l'entraînement, le choix du seuil ou les essais précédents.
+
+Le script de validation de sécurité du projet suit cette logique : il exige des dossiers sains et défectueux pour la calibration et pour le test, cherche un seuil dont le rappel et la borne basse de Wilson atteignent l'objectif demandé, puis vérifie ces critères sur le test indépendant. Le script ne permet pas de définir une cible exactement égale à 100\,\% : sur un nombre fini d'exemples, une performance parfaite observée garde une incertitude statistique. Il faut donc fixer une cible mesurable (par exemple 95\,\% ou 99\,\% avec une borne de confiance appropriée), augmenter fortement le nombre d'anomalies représentatives et documenter les défauts critiques qui restent hors couverture.
+
+Enfin, même une validation statistique satisfaisante ne remplace pas les mesures de maîtrise du risque : inspection humaine des alertes, procédure d'arrêt ou de mise en quarantaine, audits aléatoires des pièces acceptées, suivi des faux négatifs et réévaluation après un changement de caméra, d'éclairage, de fournisseur ou de produit. Dans l'application, le détecteur spécialisé reste en \texttt{inspection\_obligatoire} par défaut tant qu'une validation indépendante documentée n'a pas été établie. Cette limite est volontaire : la décision « saine » du prototype ne doit pas être interprétée comme une certification de conformité.
+
+\section{Réalisation logicielle du prototype}
+\subsection{Rôle des technologies}
+Le projet est écrit en Python afin de réunir le traitement d'images, les modèles et le service web dans un même environnement. Pillow ouvre les fichiers image, applique la correction d'orientation EXIF et réalise le redimensionnement de base. NumPy représente les images et les cartes comme des tableaux numériques. OpenCV intervient notamment dans la conversion en gris, CLAHE, les filtres, les gradients, Otsu, les opérations morphologiques et la création de visualisations colorées.
+
+PyTorch fournit les tenseurs, les couches convolutionnelles, la boucle d'entraînement et l'exécution sur le processeur ou le GPU disponible. Torchvision fournit ResNet-50 et ses poids ImageNet utilisés par PatchCore. FastAPI expose les fonctions de prédiction et d'entraînement comme des routes; le navigateur fournit le formulaire et les cartes de résultats. Ces outils ne détectent pas automatiquement les défauts : ils constituent l'infrastructure qui permet de réaliser les transformations et les calculs décrits dans les sections précédentes.
+
+\subsection{Organisation du traitement}
+Le module \texttt{anomaly\_models.py} regroupe les fonctions communes de chargement, de mise à taille, d'entraînement, de calibration des seuils, de calcul des cartes et d'évaluation. Les trois détecteurs exposent une sortie comparable : une carte de scores. Le module \texttt{api.py} charge les artefacts correspondants et relie ces fonctions aux routes HTTP et à l'interface web. Les tests situés dans \texttt{tests/} vérifient des comportements de l'API et des modèles, afin de réduire le risque qu'une modification logicielle casse les fonctions déjà en place.
+
+Le parcours complet suit une séparation explicite des rôles des données. D'abord, les images de \texttt{train/good} servent à construire la référence statistique classique, à ajuster l'autoencodeur ou à créer la mémoire PatchCore. Ensuite, les images saines de \texttt{validation/good} servent à calibrer les seuils. Enfin, \texttt{test\_public} sert à mesurer les résultats exploratoires. Les poids ou références et les seuils sont enregistrés comme artefacts, afin d'éviter de refaire l'apprentissage à chaque prédiction. Lors d'une demande de prédiction, l'API charge l'artefact, calcule la carte, le score, la décision et la représentation visuelle qui seront renvoyés au navigateur.
+
+\subsection{Pourquoi l'entraînement peut prendre du temps}
+Une prédiction seule n'est pas équivalente à un entraînement. La baseline parcourt les normales pour accumuler ses statistiques; PatchCore calcule les descripteurs de chaque patch sain et constitue sa mémoire; l'autoencodeur répète plusieurs fois le passage des lots d'images dans le réseau et la mise à jour des poids. Le prétraitement, la résolution 512 par 240, la quantité d'images, le nombre d'époques et la présence ou non d'un GPU influencent directement la durée. L'API exécute l'entraînement comme une tâche suivie par identifiant, tandis que la prédiction utilise les artefacts sauvegardés.
 
 \section{API FastAPI}
-\subsection{Routes}
-\begin{itemize}
-\item GET / : redirection vers /ui;
-\item GET /ui : interface;
-\item GET /health : état;
-\item GET /models : modèles;
-\item POST /train : entraînement différé;
-\item GET /jobs/{job\_id} : suivi;
-\item POST /evaluate : comparaison;
-\item POST /predict/{model\_name} : prédiction;
-\item POST /ui/predict : prédiction pour l'interface trois modèles.
+\label{sec:api}
+Cette partie transforme les modèles en un prototype que l'on peut essayer sans lancer manuellement un script de prédiction pour chaque image. FastAPI est le framework Python utilisé pour exposer des fonctions du programme comme des routes HTTP. Une route reçoit une requête, vérifie ses paramètres, appelle le traitement approprié puis renvoie une réponse structurée. La documentation technique interactive est générée par FastAPI; l'interface de démonstration elle-même est une page HTML servie sur \texttt{/ui}.
+
+\subsection{Du fichier envoyé aux résultats affichés}
+L'utilisateur choisit la catégorie, le protocole de seuil, un fichier image et, si souhaité, l'affichage pédagogique de la baseline. Le navigateur envoie le fichier en \texttt{multipart/form-data}, format courant pour transférer des fichiers avec une requête HTTP. L'API contrôle notamment la taille et la validité du fichier, le décode, corrige son orientation, le convertit et le redimensionne selon le prétraitement attendu. Le même fichier est ensuite soumis aux trois détecteurs afin que leurs résultats soient comparables pour cette entrée.
+
+Pour chaque modèle, l'interface affiche la décision, le score, le seuil correspondant et une carte de chaleur encodée en PNG. Comme une réponse JSON ne transporte pas directement un fichier image comme élément visuel, le PNG est sérialisé en Base64, c'est-à-dire en texte représentant les octets de l'image. Le navigateur reconstruit alors une source d'image à partir de cette chaîne. La carte montre où les scores sont élevés; elle ne constitue pas nécessairement une segmentation exacte du défaut. L'API peut également produire des boîtes candidates, limitées aux composantes les plus importantes et exprimées dans le repère redimensionné de 512 par 240.
+
+\subsection{Routes utiles et tâches longues}
+\begin{itemize}[leftmargin=*]
+\item \texttt{GET /} redirige vers l'interface \texttt{/ui}; \texttt{GET /health} et \texttt{GET /models} donnent respectivement l'état du service et les informations sur les modèles disponibles.
+\item \texttt{POST /train} démarre l'entraînement demandé. Celui-ci est différé afin que la requête HTTP ne reste pas bloquée pendant toute l'opération; \texttt{GET /jobs/\{job\_id\}} permet de consulter son état, sa progression ou son erreur.
+\item \texttt{POST /evaluate} déclenche l'évaluation prévue par le code sur les jeux publics configurés; le résultat peut être suivi au moyen de l'identifiant de tâche.
+\item \texttt{POST /predict/\{model\_name\}} reçoit une image pour une prédiction API directe. Dans l'interface, \texttt{/ui/predict} lance la prédiction d'un modèle; \texttt{/ui/baseline\_steps} fournit les visuels du parcours classique.
 \end{itemize}
+Le seuil \emph{standard} est calibré au 95e percentile des scores de pièces saines de \texttt{validation/good}. Dans cet échantillon, environ cinq pour cent des scores sains peuvent dépasser ce seuil; cela ne signifie pas que la décision possède une confiance de 95\,\%. Le seuil \emph{rappel optimal} s'appuie sur une exploration locale du test public. Il est donc expérimental et ne doit pas être présenté comme un résultat indépendant ni utilisé pour régler un système de production.
 
-\subsection{Multipart/form-data}
-L'image est envoyée dans un champ fichier HTTP.
+\subsection{Résultat de la comparaison dans l'interface}
+La figure~\ref{fig:interface-comparison} montre l'interface après l'analyse d'une image de la catégorie \texttt{sheet\_metal}. Les trois cartes correspondent à la baseline, à l'autoencodeur et à PatchCore. Chaque carte donne une décision binaire, un score comparé au seuil sélectionné et une heatmap. L'exemple illustre le fonctionnement de l'application; il ne représente pas à lui seul une mesure de performance ni une preuve que l'alerte est correcte.
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth,height=0.67\textheight,keepaspectratio]{1797872961783_image.png}
+\caption{Interface de comparaison : une image analysée par les trois méthodes et visualisation de leurs scores.}
+\label{fig:interface-comparison}
+\end{figure}
 
-\subsection{Base64}
-La heatmap est encodée en texte base64 pour être incluse dans JSON.
+\subsection{Affichage pédagogique des étapes de la baseline}
+La case d'affichage des étapes est activée par défaut. Après les prédictions, l'interface demande au service les vues intermédiaires et les présente sous forme de cartes ordonnées. La figure~\ref{fig:baseline-steps} montre cette fonctionnalité : on peut suivre l'évolution de la même image depuis son apparence RGB jusqu'aux filtres, aux contours, au masque Otsu et à la carte classique. Cela rend la chaîne de traitement plus facile à expliquer à un jury et aide à repérer les transformations qui font apparaître ou disparaître un détail.
 
-\subsection{Interface}
-Une image est envoyée une fois. JavaScript appelle les trois modèles et affiche trois cartes.
+Ces visualisations sont une aide pédagogique, non un mécanisme d'explication causale complet. Une heatmap indique la zone qui a contribué à un score élevé; elle ne prouve pas quelle caractéristique sémantique le modèle a utilisée. De même, le masque Otsu présenté dans les étapes n'est pas la référence statistique apprise par la baseline.
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth,height=0.78\textheight,keepaspectratio]{1797875989065_image.png}
+\caption{Visualisation des onze étapes de la baseline classique sur la même image d'entrée.}
+\label{fig:baseline-steps}
+\end{figure}
 
 \section{Limites générales}
 \begin{itemize}

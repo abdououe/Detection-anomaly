@@ -32,20 +32,22 @@ python -m unittest discover -s tests -v
 
 Le dataset doit contenir `train/good`, `validation/good`, `test_public/good`, `test_public/bad` et `test_public/ground_truth/bad`. Les jeux de test privés ne sont pas utilisés pour l'entraînement ou le choix de seuils.
 
+Les données ne sont pas incluses dans Git. Pour les obtenir à nouveau et installer l'archive localement, consulte [DONNEES.md](DONNEES.md).
+
 ## Parcours API
 
 1. `GET /health` vérifie que le service répond; `GET /models` liste les modèles et les artefacts détectés.
 2. `POST /train` démarre un entraînement en arrière-plan sur `train/good`, puis calibre les seuils sur `validation/good`. Pour entraîner un spécialiste sheet metal, envoie `{"model":"category_patchcore","category":"sheet_metal"}`. Les seuils de triage sont les quantiles 95 % (`a_verifier`) et 99 % (`anomalie`) des scores de validation sains. `epochs` ne concerne que l'autoencodeur.
 3. `GET /jobs/{job_id}` suit l'état, le progrès ou l'erreur du job.
-3. `GET /deployment-status` expose le statut de déploiement stocké dans `artifacts/deployment_validation_status.json`.
-4. `POST /evaluate` lance une comparaison différée des modèles par catégorie et, si entraîné, du modèle partagé sur les trois `test_public`; interrogez son `job_id` avec `GET /jobs/{job_id}`. Pour le modèle partagé, les résultats donnent aussi les métriques par catégorie avec les seuils correspondants.
-5. `POST /predict/{model_name}` accepte un fichier image `multipart/form-data` nommé `file`. Pour `category_patchcore`, précise la catégorie afin d'utiliser le détecteur spécialiste correspondant :
+4. `GET /deployment-status` expose le statut de déploiement stocké dans `artifacts/deployment_validation_status.json`.
+5. `POST /evaluate` lance une comparaison différée des modèles par catégorie et, si entraîné, du modèle partagé sur les trois `test_public`; interrogez son `job_id` avec `GET /jobs/{job_id}`. Pour le modèle partagé, les résultats donnent aussi les métriques par catégorie avec les seuils correspondants.
+6. `POST /predict/{model_name}` accepte un fichier image `multipart/form-data` nommé `file`. Pour `category_patchcore`, précise la catégorie afin d'utiliser le détecteur spécialiste correspondant :
 
 ```powershell
 curl.exe -X POST "http://127.0.0.1:8000/predict/category_patchcore?category=sheet_metal" -F "file=@C:\chemin\vers\image.png"
 ```
 
-6. `GET /ui` ouvre une interface web locale permettant de tester les modèles `classical`, `autoencoder` ou `patchcore`, une catégorie et les deux versions de seuil :
+7. `GET /ui` ouvre une interface web locale permettant de tester les modèles `classical`, `autoencoder` ou `patchcore`, une catégorie et les deux versions de seuil :
 
    - `standard` : seuil recalibré au 95e percentile sur `validation/good`;
    - `recall_optimal` : seuil issu du balayage local rappel test 100 %, sélectionné sur le test public.
